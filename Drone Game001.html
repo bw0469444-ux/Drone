@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tello Drone 3D Simulation</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #87ceeb; font-family: 'Courier New', Courier, monospace; cursor: crosshair; }
+        #canvas-container { width: 100vw; height: 100vh; display: block; }
+        
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: #00ff00;
+            pointer-events: none;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 15px;
+            border-radius: 12px;
+            border: 2px solid #444;
+            backdrop-filter: blur(5px);
+            min-width: 280px;
+            z-index: 10;
+        }
+
+        h1 { margin: 0 0 10px 0; font-size: 18px; color: #fff; border-bottom: 2px solid #00ff00; padding-bottom: 5px; text-transform: uppercase; letter-spacing: 2px; }
+        .data-row { margin-bottom: 5px; font-size: 14px; display: flex; justify-content: space-between; }
+        .label { color: #00ff00; opacity: 0.8; }
+        .value { color: #fff; font-weight: bold; }
+
+        #crosshair {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            width: 30px;
+            height: 30px;
+            transform: translate(-50%, -50%);
+            pointer-events: none;
+            z-index: 20;
+            transition: transform 0.1s ease;
+        }
+        #crosshair::before, #crosshair::after {
+            content: '';
+            position: absolute;
+            background: #00ff00;
+        }
+        #crosshair::before { width: 2px; height: 100%; left: 50%; transform: translateX(-50%); }
+        #crosshair::after { height: 2px; width: 100%; top: 50%; transform: translateY(-50%); }
+
+        #controls-hint {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            color: white;
+            background: rgba(0,0,0,0.5);
+            padding: 15px;
+            border-radius: 12px;
+            text-align: right;
+            font-size: 12px;
+            z-index: 10;
+        }
+
+        .key {
+            display: inline-block;
+            background: #222;
+            padding: 2px 8px;
+            border-radius: 4px;
+            margin: 0 2px;
+            color: #00ff00;
+            font-weight: bold;
+        }
+
+        #death-screen {
+            display: none;
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(255, 0, 0, 0.8);
+            color: white;
+            padding: 40px;
+            border-radius: 20px;
+            text-align: center;
+            z-index: 100;
+        }
+
+        #speed-bar-container {
+            width: 100%;
+            height: 8px;
+            background: #222;
+            margin-top: 10px;
+            border-radius: 4px;
+            overflow: hidden;
+        }
+        #speed-bar {
+            height: 100%;
+            background: #00ff00;
+            width: 50%;
+            transition: width 0.1s ease;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="canvas-container"></div>
+    <div id="crosshair"></div>
+    
+    <div id="death-screen">
+        <h1>DRONE CRASHED</h1>
+        <p>Fatal impact with structure.</p>
+        <p style="font-size: 14px;">Restarting Systems...</p>
+    </div>
+
+    <div id="ui-layer">
+        <h1>STRIKE DRONE OS</h1>
+        <div class="data-row"><span class="label">Pos [X,Y,Z]:</span> <span class="value" id="disp-pos">0, 0, 0</span></div>
+        <div class="data-row"><span class="label">Pitch/Roll:</span> <span class="value" id="disp-angles">0° / 0°</span></div>
+        <div class="data-row"><span class="label">Yaw:</span> <span class="value" id="disp-yaw">0°</span></div>
+        <hr style="border: 0; border-top: 1px solid #444;">
+        <div class="data-row"><span class="label">Altitude:</span> <span class="value"><span id="disp-height">0</span>m</span></div>
+        <div class="data-row"><span class="label">Kills:</span> <span class="value" id="disp-score">0</span></div>
+        <div class="data-row"><span class="label">Scope:</span> <span class="value" id="disp-scope">OFF</span></div>
+        <div class="data-row"><span class="label">Speed Mult:</span> <span class="value" id="disp-speed">1.0x</span></div>
+        <div id="speed-bar-container"><div id="speed-bar"></div></div>
+    </div>
+
+    <div id="controls-hint">
+        <div>Move: <span class="key">W</span> <span class="key">A</span> <span class="key">S</span> <span class="key">D</span></div>
+        <div>Rotate: <span class="key">Q</span> <span class="key">E</span></div>
+        <div style="margin-top:8px;">Speed: <span class="key">Scroll Wheel</span></div>
+        <div style="margin-top:8px;">Height: <span class="key">↑</span> <span class="key">↓</span> (or Space/Shift)</div>
+        <div style="margin-top:8px;">Aim: <span class="key">Mouse</span> | Shoot: <span class="key">L-Click</span></div>
+        <div style="margin-top:8px; opacity: 0.7;">Click to Lock Mouse</div>
+    </div>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+    <script>
+        const apiKey = "";
+        let score = 0;
+        let isDead = false;
+        let isScoped = false;
+        let droneSpeedMult = 1.0;
+
+        // Pointer Lock Setup
+        document.body.addEventListener('click', () => {
+            if (!isDead) document.body.requestPointerLock();
+        });
+
+        async function playSound(text) {
+            try {
+                const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key=${apiKey}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        contents: [{ parts: [{ text: text }] }],
+                        generationConfig: { 
+                            responseModalities: ["AUDIO"],
+                            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Puck" } } }
+                        }
+                    })
+                });
+                const result = await response.json();
+                const audioData = result.candidates[0].content.parts[0].inlineData.data;
+                const binaryString = window.atob(audioData);
+                const bytes = new Uint8Array(binaryString.length);
+                for (let i = 0; i < binaryString.length; i++) bytes[i] = binaryString.charCodeAt(i);
+                
+                const wavHeader = new ArrayBuffer(44);
+                const view = new DataView(wavHeader);
+                view.setUint32(0, 0x46464952, true); view.setUint32(4, 36 + bytes.length, true);
+                view.setUint32(8, 0x45564157, true); view.setUint32(12, 0x20746d66, true);
+                view.setUint32(16, 16, true); view.setUint16(20, 1, true);
+                view.setUint16(22, 1, true); view.setUint32(24, 24000, true);
+                view.setUint32(28, 48000, true); view.setUint16(32, 2, true);
+                view.setUint16(34, 16, true); view.setUint32(36, 0x61746164, true);
+                view.setUint32(40, bytes.length, true);
+                
+                const blob = new Blob([wavHeader, bytes], { type: 'audio/wav' });
+                const url = URL.createObjectURL(blob);
+                const audio = new Audio(url);
+                audio.play();
+            } catch (e) {}
+        }
+
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87ceeb);
+        scene.fog = new THREE.Fog(0x87ceeb, 1000, 4500); 
+
+        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 1, 10000);
+        
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+        const ambientLight = new THREE.AmbientLight(0xffffff, 0.7);
+        scene.add(ambientLight);
+
+        const sunLight = new THREE.DirectionalLight(0xffffcc, 1.0);
+        sunLight.position.set(500, 1000, 200);
+        sunLight.castShadow = true;
+        scene.add(sunLight);
+
+        // Ground & Buildings
+        const ground = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000), new THREE.MeshStandardMaterial({ color: 0x445544 }));
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        const buildings = [];
+        const targets = [];
+        const bombs = [];
+        const lasers = [];
+        const explosions = [];
+        const raycaster = new THREE.Raycaster();
+
+        function initEnvironment() {
+            buildings.forEach(b => scene.remove(b)); buildings.length = 0;
+            targets.forEach(t => scene.remove(t)); targets.length = 0;
+
+            for (let i = 0; i < 150; i++) {
+                const h = 100 + Math.random() * 600;
+                const w = 60 + Math.random() * 100;
+                const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), new THREE.MeshStandardMaterial({ color: 0xcccccc }));
+                b.position.set((Math.random()-0.5)*8000, h/2, (Math.random()-0.5)*8000);
+                if (b.position.length() < 500) b.position.x += 1000;
+                b.castShadow = true; b.receiveShadow = true;
+                scene.add(b);
+                buildings.push(b);
+            }
+
+            for (let i = 0; i < 50; i++) {
+                const group = new THREE.Group();
+                const body = new THREE.Mesh(new THREE.BoxGeometry(20, 40, 20), new THREE.MeshStandardMaterial({ color: 0xff3333 }));
+                body.position.y = 20; group.add(body);
+                group.position.set((Math.random()-0.5)*8000, 0, (Math.random()-0.5)*8000);
+                scene.add(group);
+                targets.push(group);
+            }
+        }
+
+        // Drone
+        let droneGroup = new THREE.Group();
+        const props = [];
+        const droneParts = [];
+
+        function initDrone() {
+            scene.remove(droneGroup);
+            droneGroup = new THREE.Group();
+            droneParts.length = 0;
+            props.length = 0;
+
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0x222222, transparent: true, opacity: 1.0 });
+            const body = new THREE.Mesh(new THREE.BoxGeometry(40, 15, 30), bodyMat);
+            droneGroup.add(body);
+            droneParts.push(body);
+
+            const coreMat = new THREE.MeshBasicMaterial({ color: 0x00ff00, transparent: true, opacity: 1.0 });
+            const core = new THREE.Mesh(new THREE.SphereGeometry(5), coreMat);
+            core.position.y = 8; 
+            droneGroup.add(core);
+            droneParts.push(core);
+
+            const armMat = new THREE.MeshStandardMaterial({color: 0x444444, transparent: true, opacity: 1.0});
+            const armPos = [{x:40,z:30},{x:-40,z:30},{x:40,z:-30},{x:-40,z:-30}];
+            armPos.forEach(p => {
+                const arm = new THREE.Mesh(new THREE.BoxGeometry(50, 4, 4), armMat);
+                arm.position.set(p.x/2, 0, p.z/2); arm.lookAt(p.x, 0, p.z);
+                droneGroup.add(arm);
+                droneParts.push(arm);
+
+                const prop = new THREE.Mesh(new THREE.BoxGeometry(45, 1, 5), new THREE.MeshStandardMaterial({ color: 0x111111, transparent: true, opacity: 0.6 }));
+                prop.position.set(p.x, 8, p.z);
+                props.push(prop);
+                droneGroup.add(prop);
+                droneParts.push(prop);
+            });
+            scene.add(droneGroup);
+        }
+
+        function createExplosion(pos, color = 0xffaa00) {
+            const exp = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 16), new THREE.MeshBasicMaterial({ color: color, transparent: true, opacity: 1 }));
+            exp.position.copy(pos); scene.add(exp);
+            explosions.push({ mesh: exp, scale: 1, life: 1.0 });
+            playSound("Say: Boom!");
+        }
+
+        const state = { x: 0, y: 300, z: 0, yaw: 0, pitch: 0, vel: new THREE.Vector3() };
+        const keys = {};
+        window.onkeydown = (e) => { 
+            keys[e.key] = true;
+            keys[e.key.toLowerCase()] = true; 
+        };
+        window.onkeyup = (e) => {
+            keys[e.key] = false;
+            keys[e.key.toLowerCase()] = false;
+        };
+
+        window.onmousemove = (e) => {
+            if (document.pointerLockElement === document.body && !isDead) {
+                const sensitivity = isScoped ? 0.0005 : 0.002;
+                state.yaw -= e.movementX * sensitivity;
+                state.pitch -= e.movementY * sensitivity;
+                state.pitch = Math.max(-Math.PI/3, Math.min(Math.PI/3, state.pitch));
+            }
+        };
+
+        window.onwheel = (e) => {
+            if (isDead) return;
+            droneSpeedMult -= e.deltaY * 0.001;
+            droneSpeedMult = Math.max(0.1, Math.min(3.0, droneSpeedMult));
+            document.getElementById('disp-speed').innerText = droneSpeedMult.toFixed(1) + 'x';
+            document.getElementById('speed-bar').style.width = (droneSpeedMult / 3.0 * 100) + '%';
+        };
+
+        window.onmousedown = (e) => {
+            if (isDead) return;
+            if (e.button === 0) fireLaser();
+            if (e.button === 2) setScope(true);
+        };
+        window.onmouseup = (e) => {
+            if (e.button === 2) setScope(false);
+        };
+
+        function setScope(val) {
+            isScoped = val;
+            document.getElementById('disp-scope').innerText = val ? "ON" : "OFF";
+            droneParts.forEach(p => {
+                p.material.opacity = val ? 0.1 : (p.geometry.type === 'BoxGeometry' && p.scale.x === 45 ? 0.6 : 1.0);
+            });
+        }
+
+        window.oncontextmenu = (e) => e.preventDefault();
+
+        function fireLaser() {
+            if (isDead) return;
+            raycaster.setFromCamera({x: 0, y: 0}, camera);
+            const intersects = raycaster.intersectObjects([...buildings, ...targets, ground], true);
+            let targetPos = new THREE.Vector3();
+            if (intersects.length > 0) {
+                targetPos.copy(intersects[0].point);
+            } else {
+                targetPos.copy(raycaster.ray.direction).multiplyScalar(1500).add(raycaster.ray.origin);
+            }
+            const startPos = droneGroup.position.clone();
+            const direction = new THREE.Vector3().subVectors(targetPos, startPos).normalize();
+            const l = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.5, 300, 8), new THREE.MeshBasicMaterial({ color: 0x00ffff, transparent: true, opacity: 0.8 }));
+            l.position.copy(startPos);
+            l.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), direction);
+            l.userData = { dir: direction, speed: 120, life: 50 };
+            scene.add(l); lasers.push(l);
+            playSound("Say: Pew!");
+            document.getElementById('crosshair').style.transform = 'translate(-50%, -50%) scale(1.5)';
+            setTimeout(() => document.getElementById('crosshair').style.transform = 'translate(-50%, -50%) scale(1)', 50);
+        }
+
+        function killDrone() {
+            if (isDead) return;
+            isDead = true;
+            createExplosion(droneGroup.position, 0xff0000);
+            document.getElementById('death-screen').style.display = 'block';
+            setTimeout(resetSim, 3000);
+        }
+
+        function resetSim() {
+            isDead = false; score = 0;
+            state.x = 0; state.y = 300; state.z = 0;
+            state.yaw = 0; state.pitch = 0;
+            state.vel.set(0,0,0);
+            document.getElementById('death-screen').style.display = 'none';
+            document.getElementById('disp-score').innerText = score;
+            initDrone();
+            initEnvironment();
+        }
+
+        function update() {
+            if (!isDead) {
+                const baseSpeed = 1.5;
+                const activeSpeed = baseSpeed * droneSpeedMult;
+                const forward = new THREE.Vector3(Math.sin(state.yaw), 0, Math.cos(state.yaw));
+                const right = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), forward);
+                
+                // Keyboard Yaw Control (Q/E)
+                const yawSpeed = 0.03 * droneSpeedMult;
+                if (keys['q']) state.yaw += yawSpeed;
+                if (keys['e']) state.yaw -= yawSpeed;
+
+                let moveDir = new THREE.Vector3();
+                if (keys['w']) moveDir.add(forward);
+                if (keys['s']) moveDir.sub(forward);
+                if (keys['a']) moveDir.add(right);
+                if (keys['d']) moveDir.sub(right);
+                moveDir.normalize().multiplyScalar(activeSpeed);
+
+                state.vel.add(moveDir);
+                
+                if (keys[' '] || keys['arrowup']) state.vel.y += 0.8 * droneSpeedMult;
+                if (keys['shift'] || keys['arrowdown']) state.vel.y -= 0.8 * droneSpeedMult;
+
+                state.vel.multiplyScalar(0.95);
+                state.x += state.vel.x; state.y += state.vel.y; state.z += state.vel.z;
+
+                if (state.y < 15) { state.y = 15; state.vel.y = 0; }
+
+                droneGroup.position.set(state.x, state.y, state.z);
+                droneGroup.rotation.set(state.pitch, state.yaw, 0);
+                props.forEach(p => p.rotation.y += 2 * droneSpeedMult);
+
+                const dBox = new THREE.Box3().setFromObject(droneGroup);
+                buildings.forEach(b => {
+                    if (new THREE.Box3().setFromObject(b).intersectsBox(dBox)) killDrone();
+                });
+            }
+
+            lasers.forEach((l, i) => {
+                l.position.addScaledVector(l.userData.dir, l.userData.speed);
+                l.userData.life--;
+                const lBox = new THREE.Box3().setFromObject(l);
+                targets.forEach((t, ti) => {
+                    if (new THREE.Box3().setFromObject(t).intersectsBox(lBox)) {
+                        createExplosion(t.position); scene.remove(t); targets.splice(ti, 1);
+                        score += 100; l.userData.life = 0;
+                    }
+                });
+                if (l.userData.life <= 0) { scene.remove(l); lasers.splice(i,1); }
+            });
+
+            explosions.forEach((e, i) => {
+                e.life -= 0.05; e.scale += 3; e.mesh.scale.setScalar(e.scale);
+                e.mesh.material.opacity = e.life;
+                if (e.life <= 0) { scene.remove(e.mesh); explosions.splice(i, 1); }
+            });
+
+            const targetFOV = isScoped ? 25 : 60;
+            camera.fov += (targetFOV - camera.fov) * 0.1;
+            camera.updateProjectionMatrix();
+
+            const camDist = isScoped ? 40 : 250;
+            const camOffset = new THREE.Vector3(0, isScoped ? 15 : 60, -camDist).applyQuaternion(droneGroup.quaternion);
+            camera.position.lerp(new THREE.Vector3(state.x + camOffset.x, state.y + camOffset.y, state.z + camOffset.z), 0.2);
+            camera.lookAt(state.x, state.y, state.z);
+
+            // UI UPDATES
+            document.getElementById('disp-height').innerText = Math.floor(state.y / 10);
+            document.getElementById('disp-score').innerText = score;
+            document.getElementById('disp-pos').innerText = `${Math.floor(state.x)}, ${Math.floor(state.y)}, ${Math.floor(state.z)}`;
+            document.getElementById('disp-angles').innerText = `${Math.floor(state.pitch * 180 / Math.PI)}° / ${Math.floor(droneGroup.rotation.z * 180 / Math.PI)}°`;
+            document.getElementById('disp-yaw').innerText = `${Math.floor(state.yaw * 180 / Math.PI)}°`;
+        }
+
+        function animate() { requestAnimationFrame(animate); update(); renderer.render(scene, camera); }
+        window.onresize = () => { camera.aspect = window.innerWidth / window.innerHeight; camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); };
+        
+        window.onload = () => {
+            initDrone();
+            initEnvironment();
+            animate();
+        };
+    </script>
+</body>
+</html>
